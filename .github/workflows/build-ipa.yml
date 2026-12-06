@@ -46,6 +46,29 @@ jobs:
           line = '    entitlements = "SupportingFiles/LocalCode.entitlements",\n'
           assert text.count(line) == 1, "LocalCode entitlement declaration changed"
           p.write_text(text.replace(line, "", 1))
+
+          # rules_apple 4.2.0 separately requires an embedded profile even
+          # with disable_legacy_signing. Skip embedding only for this explicit
+          # unsigned build. Keep the normal profile requirement otherwise.
+          import json
+          import shlex
+          w = Path("WORKSPACE.darwin")
+          source = w.read_text()
+          anchor = '    name = "build_bazel_rules_apple",\n'
+          assert source.count(anchor) == 1
+          old = "    if platform_prerequisites.platform.is_device:\n        processor_partials.append(\n            partials.provisioning_profile_partial("
+          new = '    if platform_prerequisites.platform.is_device and (provisioning_profile or "disable_legacy_signing" not in features):\n        processor_partials.append(\n            partials.provisioning_profile_partial('
+          script = (
+              "from pathlib import Path\n"
+              "p = Path('apple/internal/ios_rules.bzl')\n"
+              "s = p.read_text()\n"
+              "old = " + repr(old) + "\n"
+              "new = " + repr(new) + "\n"
+              "assert s.count(old) == 6, 'Unexpected rules_apple layout'\n"
+              "p.write_text(s.replace(old, new, 1))\n"
+          )
+          cmd = "python3 -c " + shlex.quote(script)
+          w.write_text(source.replace(anchor, anchor + "    patch_cmds = [" + json.dumps(cmd) + "],\n", 1))
           PY
       - name: Fetch pinned GMP from GNU mirror
         shell: bash
