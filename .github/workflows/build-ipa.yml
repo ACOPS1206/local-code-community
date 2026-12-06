@@ -47,6 +47,15 @@ jobs:
           assert text.count(line) == 1, "LocalCode entitlement declaration changed"
           p.write_text(text.replace(line, "", 1))
           PY
+      - name: Fetch pinned GMP from GNU mirror
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/bazel-dist"
+          curl --fail --location --retry 4 --retry-all-errors --connect-timeout 20 \
+            https://ftp.gnu.org/gnu/gmp/gmp-6.3.0.tar.xz \
+            -o "$RUNNER_TEMP/bazel-dist/gmp-6.3.0.tar.xz"
+          printf '%s  %s\n' a3c2b80201b89e68616f4ad30bc66aee4927c3ce50e33929ca819d5c43538898 "$RUNNER_TEMP/bazel-dist/gmp-6.3.0.tar.xz" | shasum -a 256 -c -
       - name: Build arm64 iOS IPA
         shell: bash
         run: |
@@ -55,7 +64,7 @@ jobs:
             --ios_multi_cpus=arm64 --config=release \
             --features=disable_legacy_signing \
             --define=apple.package_swift_support=no \
-            --jobs=3 --verbose_failures
+            --distdir="$RUNNER_TEMP/bazel-dist" --jobs=3 --verbose_failures
       - name: Validate and collect IPA
         shell: bash
         run: |
