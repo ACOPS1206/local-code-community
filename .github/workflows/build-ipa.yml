@@ -1,0 +1,86 @@
+name: Build Local Code IPA
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/build-ipa.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  ipa:
+    runs-on: macos-26
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: true
+          submodules: recursive
+          persist-credentials: false
+      - name: Select Xcode and prepare Bazel
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo xcode-select -s /Applications/Xcode_26.6.app/Contents/Developer
+          xcodebuild -version
+          xcodebuild -showsdks
+          for formula in bazelisk coreutils cmake; do
+            brew list --versions "$formula" >/dev/null 2>&1 || brew install "$formula"
+          done
+          git lfs pull
+          ln -sfn WORKSPACE.darwin WORKSPACE
+          printf '%s\n' 'try-import %workspace%/.bazelrc.darwin' > .bazelrc
+          bazelisk version
+          df -h
+      - name: Prepare unsigned device target
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Public checkout does not ship a provisioning profile. Only modify
+          # this ephemeral CI checkout; leave the upstream app source intact.
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("Apps/LocalCode/BUILD")
+          text = p.read_text()
+          line = '    entitlements = "SupportingFiles/LocalCode.entitlements",\n'
+          assert text.count(line) == 1, "LocalCode entitlement declaration changed"
+          p.write_text(text.replace(line, "", 1))
+          PY
+      - name: Build arm64 iOS IPA
+        shell: bash
+        run: |
+          set -euo pipefail
+          bazelisk build //Apps/LocalCode:LocalCode \
+            --ios_multi_cpus=arm64 --config=release \
+            --features=disable_legacy_signing \
+            --define=apple.package_swift_support=no \
+            --jobs=3 --verbose_failures
+      - name: Validate and collect IPA
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          ipa="$(bazelisk info bazel-bin)/Apps/LocalCode/LocalCode.ipa"
+          test -f "$ipa"
+          cp "$ipa" dist/LocalCode-unsigned.ipa
+          unzip -tq dist/LocalCode-unsigned.ipa
+          python3 - <<'PY'
+          import zipfile, plistlib
+          with zipfile.ZipFile("dist/LocalCode-unsigned.ipa") as z:
+              plists = [n for n in z.namelist() if n.startswith("Payload/") and n.count("/") == 2 and n.endswith(".app/Info.plist")]
+              assert len(plists) == 1, plists
+              info = plistlib.loads(z.read(plists[0]))
+              assert "iPhoneOS" in info.get("CFBundleSupportedPlatforms", []), info
+              exe = plists[0].rsplit("/", 1)[0] + "/" + info["CFBundleExecutable"]
+              assert exe in z.namelist(), exe
+              print(info.get("CFBundleIdentifier"), info.get("MinimumOSVersion"))
+          PY
+          shasum -a 256 dist/*.ipa > dist/SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LocalCode-unsigned-IPA
+          path: dist/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
