@@ -79,6 +79,50 @@ jobs:
             https://ftp.gnu.org/gnu/gmp/gmp-6.3.0.tar.xz \
             -o "$RUNNER_TEMP/bazel-dist/gmp-6.3.0.tar.xz"
           printf '%s  %s\n' a3c2b80201b89e68616f4ad30bc66aee4927c3ce50e33929ca819d5c43538898 "$RUNNER_TEMP/bazel-dist/gmp-6.3.0.tar.xz" | shasum -a 256 -c -
+      - name: Adapt foldable display layout to iOS 26 SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The runner's Xcode 26.6 SDK predates iOS 27.1 foldable APIs.
+          # Keep the standard chat/settings layout without those APIs.
+          # Changes are confined to the disposable CI checkout.
+          python3 - <<'PY'
+          from pathlib import Path
+
+          def replace_once(s, old, new):
+              assert s.count(old) == 1, f"Unexpected source layout: {old[:100]}"
+              return s.replace(old, new, 1)
+
+          p = Path("Apps/LocalCode/Sources/Chat/iPhone/ChatViewControllerForiPhone.swift")
+          s = p.read_text()
+          s = replace_once(s,
+              "UITraitCollection.systemTraitsAffectingVerticalBarEdge + [UITraitHorizontalSizeClass.self]",
+              "[UITraitHorizontalSizeClass.self]")
+          s = replace_once(s,
+              "guard let window = view.window, let navigationController else { return }",
+              "guard view.window != nil, let navigationController else { return }")
+          s = replace_once(s,
+              "let hasVerticalBar =\n      traitCollection.verticalBarEdge != .unspecified && (canShowSettingsBeside || !isRegular)",
+              "let hasVerticalBar = false")
+          s = replace_once(s,
+              "let fold = window.reservedRegions(kind: .division).first {\n      $0.frame.height > $0.frame.width\n    }\n    settingsWidth = fold?.frame.midX ?? Self.settingsBesideWidth",
+              "settingsWidth = Self.settingsBesideWidth")
+          p.write_text(s)
+
+          p = Path("Apps/LocalCode/Sources/Settings/SettingsPresentationController.swift")
+          s = p.read_text()
+          start = "    if #available(iOS 27.1, *), let window {\n"
+          end = "    return CGRect(\n"
+          assert s.count(start) == 1
+          i = s.index(start)
+          j = s.index(end, i)
+          block = s[i:j]
+          assert "verticalBarEdge" in block and "reservedRegions(kind: .occlusion)" in block
+          s = s[:i] + s[j:]
+          s = replace_once(s, "var top = window?.safeAreaInsets.top ?? 0", "let top = window?.safeAreaInsets.top ?? 0")
+          s = replace_once(s, "var chatWidth: CGFloat = 48", "let chatWidth: CGFloat = 48")
+          p.write_text(s)
+          PY
       - name: Build arm64 iOS IPA
         shell: bash
         run: |
